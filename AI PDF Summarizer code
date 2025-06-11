@@ -1,0 +1,108 @@
+import fitz  # PyMuPDF
+import re
+import textwrap
+import torch
+import nltk
+from transformers import pipeline
+from nltk.tokenize import sent_tokenize
+
+# Download sentence tokenizer
+nltk.download("punkt")
+
+# Use GPU if available, else CPU
+device = 0 if torch.cuda.is_available() else -1
+
+# Extract text from PDF
+def extract_text_from_pdf(pdf_path):
+    doc = fitz.open(pdf_path)
+    return " ".join(page.get_text() for page in doc)
+
+# Split into chapters using "Chapter" headings
+def split_into_chapters(text):
+    return [ch.strip() for ch in re.split(r'(?:Chapter|CHAPTER)\s+\d+', text) if ch.strip()]
+
+# Chunk text by complete sentences (not character count)
+def chunk_by_sentences(text, max_words=200):
+    sentences = sent_tokenize(text)
+    chunks = []
+    current_chunk = []
+
+    for sentence in sentences:
+        if sum(len(s.split()) for s in current_chunk + [sentence]) <= max_words:
+            current_chunk.append(sentence)
+        else:
+            chunks.append(" ".join(current_chunk))
+            current_chunk = [sentence]
+
+    if current_chunk:
+        chunks.append(" ".join(current_chunk))
+
+    return chunks
+
+# Clean text and deduplicate sentences
+def clean_text(text):
+    text = re.sub(r'\s+', ' ', text)
+    seen, result = set(), []
+    for sent in re.split(r'(?<=[.!?]) +', text.strip()):
+        if sent not in seen and len(sent.split()) > 3:
+            result.append(sent.strip())
+            seen.add(sent)
+    if result and not result[-1].endswith(('.', '?', '!')):
+        result = result[:-1]
+    return ' '.join(result)
+
+# Generate summary for a single chapter
+def summarize_chapter(text, summarizer):
+    chunks = chunk_by_sentences(text, max_words=200)
+    final_summary = ""
+    for chunk in chunks:
+        result = summarizer(
+            chunk,
+            max_length=180,
+            min_length=60,
+            do_sample=False
+        )[0]['summary_text']
+        final_summary += result.strip() + " "
+    return clean_text(final_summary.strip())
+
+# Generate summaries for all chapters
+def generate_summaries(chapters):
+    summarizer = pipeline(
+        "summarization",
+        model="facebook/bart-large-cnn",
+        device=device,
+        torch_dtype=torch.float16 if device == 0 else None
+    )
+    summaries = []
+    for chapter in chapters:
+        summary = summarize_chapter(chapter, summarizer)
+        summaries.append([("Summary", summary)])
+    return summaries
+
+# Save summaries to a file
+def save_output(summaries, filename="AI_Study_Summary.txt"):
+    with open(filename, "w", encoding="utf-8") as f:
+        for i, sections in enumerate(summaries, 1):
+            f.write(f"\n📘 Summary of Chapter {i}:\n")
+            for title, content in sections:
+                f.write(f"\n🔹 {title}\n{textwrap.fill(content, width=100)}\n")
+            f.write("\n" + "-"*100 + "\n")
+
+# Main execution
+if __name__ == "__main__":
+    pdf_path = "lech201.pdf"  # Update this if needed
+    full_text = extract_text_from_pdf(pdf_path)
+    chapters = split_into_chapters(full_text)
+    summaries = generate_summaries(chapters)
+
+    for i, sections in enumerate(summaries, 1):
+        print(f"\n📘 Summary of Chapter {i}:")
+        for title, content in sections:
+            print(f"\n🔹 {title}\n{textwrap.fill(content, width=100)}\n")
+        print("-" * 100)
+
+    save_output(summaries)
+
+    # Print the summary file contents
+    with open("AI_Study_Summary.txt", "r", encoding="utf-8") as f:
+        print(f.read())
