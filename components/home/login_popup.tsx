@@ -62,7 +62,7 @@ export default function LoginPopup({
   const onSubmit = async (value: FormValues) => {
     setLoading(true); // Start loading
     try {
-    await loginUser(value.email, value.password);
+    // await loginUser(value.email, value.password);
       
       router.push("/account");
     } catch (error: any) {
